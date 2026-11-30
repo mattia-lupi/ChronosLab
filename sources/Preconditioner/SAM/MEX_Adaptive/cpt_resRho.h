@@ -9,35 +9,42 @@
     #define RESTRICT
 #endif
 
-void cptRhoJ2(const iReg JtildeSize, 
-              double * RESTRICT normColJ, 
-              const iExt* RESTRICT jatAJtilde,
-              const iReg * const * RESTRICT iaAJtilde, 
-              const double * const * RESTRICT coefAJtilde,
-              const double * RESTRICT res,
-              const double normRes, const double * RESTRICT colANorm,                      
-              const iReg * RESTRICT Jtilde);
+void cptRhoJ2_direct(const iReg JtildeSize,
+                     double * RESTRICT scores,
+                     const std::size_t* RESTRICT iatkT,
+                     const std::size_t* RESTRICT jakT,
+                     const double* RESTRICT coefkT,
+                     const double * RESTRICT res,
+                     const double * RESTRICT colANorm,
+                     const iReg * RESTRICT Jtilde);
 
-iReg minIdx(double *rhoJ2, iReg JtildeSize);
+iReg cptRhoJ2_direct_min(const iReg JtildeSize,
+                         const std::size_t* RESTRICT iatkT,
+                         const std::size_t* RESTRICT jakT,
+                         const double* RESTRICT coefkT,
+                         const double * RESTRICT res,
+                         const double * RESTRICT colANorm,
+                         const iReg * RESTRICT Jtilde);
 
-void cptRes(iReg sizeJ, const iExt * RESTRICT jatAJ, 
-            const iReg * const * RESTRICT iaAJ, 
-            const double * const * RESTRICT coefAJ, 
+void cptRes(iReg nn_A, iReg sizeJ, const std::size_t * RESTRICT jatAJ,
+            const std::size_t * const * RESTRICT iaAJ,
+            const double * const * RESTRICT coefAJ,
             const double * RESTRICT mHat,
             const iReg * RESTRICT A0k_idx, const double * RESTRICT A0k, iReg A0k_nnz,
+            double normA0k,
             double * RESTRICT res, iReg * RESTRICT L, iReg &usedL,
             double &resRelNorm, double &resNorm,
-            int* RESTRICT ws_idx, double* RESTRICT ws_val);
+            iReg * RESTRICT ws_idx,
+            uint32_t * RESTRICT ws_mark, uint32_t &ws_tag);
 
-struct MinCandidate {
-    double val;
+struct Candidate {
+    double score;
     iReg j_val;
-
-    // Max-heap comparator: largest value stays at root (index 0)
-    bool operator<(const MinCandidate& other) const {
-        return val < other.val;
-    }
 };
 
-inline void replace_max_heap_top(MinCandidate* heap, iReg k, double new_val, iReg new_j);
-void multiMinIdx(iReg step_size, iReg &JtildeSize, const iReg *Jtilde, const double *rhoJ2, iReg *Jstart);
+inline bool isBetterCandidate(const Candidate& a, const Candidate& b) {
+    return (a.score > b.score) || (a.score == b.score && a.j_val < b.j_val);
+}
+
+inline void replace_heap_top(Candidate* heap, iReg k, const Candidate& new_cand);
+iReg multiMinIdx(iReg step_size, iReg JtildeSize, const iReg *Jtilde, const double *scores, iReg *Jstart);
