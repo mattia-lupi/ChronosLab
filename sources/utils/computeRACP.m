@@ -2,7 +2,7 @@ function [M,T_setup,A11_aug] = computeRACP(A,TV0,param,verb)
 
 DEBUG = false;
 simple_flag = false;
-treatBC = true;
+treatBC = false;
 itmax_ruiz = 0;
 tol_ruiz = 1e-5;
 
@@ -38,14 +38,15 @@ sym_flag = param.symm;
 nn = size(A,1);
 n11 = size(TV0,1);
 n22 = nn - n11;
-A11 = A(1:n11,1:n11);
-A12 = A(1:n11,n11+1:end);
-A21 = A(n11+1:end,1:n11);
-A22 = A(n11+1:end,n11+1:end);
 
 % Treat BC in A11
 tic;
 if treatBC
+   A11 = A(1:n11,1:n11);
+   A12 = A(1:n11,n11+1:end);
+   A21 = A(n11+1:end,1:n11);
+   A22 = A(n11+1:end,n11+1:end);
+
    % Identify target indices
    D = sum(spones(A11));
    ind_dir_dof = find(D==1);
@@ -79,16 +80,15 @@ if treatBC
    D_diag = zeros(n11, 1);
    D_diag(ind_dir, 1) = fac;
    A11 = A11 + spdiags(D_diag, 0, n11, n11);
-end
 
-% Replace A
-A_orig = [A11 A12; A21 A22];
-nn = size(A_orig,1);
-n22 = size(A22,1);
+   A_orig = [A11 A12; A21 A22];
+else
+   A_orig = A;
+end
 time = toc;
 % fprintf('Tempo BC %f\n',time);
 
-% Apply Ruiz to the entire matriz
+% Apply Ruiz to the entire matrix
 tic;
 [A_r,D_scal] = ruiz_symmetric(A_orig,itmax_ruiz,tol_ruiz);
 A11_scaled = A_r(1:n11,1:n11);
@@ -96,13 +96,9 @@ A12_scaled = A_r(1:n11,n11+1:end);
 A21_scaled = A_r(n11+1:end,1:n11);
 A22_scaled = A_r(n11+1:end,n11+1:end);
 D_11 = full(diag(D_scal(1:n11,1:n11)));
-D_22 = full(diag(D_scal(n11+1:end,n11+1:end)));
-TV0 = diag(sparse(D_11))\TV0;
-D_scal = diag(sparse([D_11; D_22]));
+TV0 = TV0 ./ D_11;
 time = toc;
 % fprintf('Tempo scal %f\n',time);
-
-A_scaled = [A11_scaled A12_scaled; A21_scaled A22_scaled];
 
 if DEBUG
    print_SpMat('SCALED_K',A11_scaled);
@@ -144,57 +140,87 @@ if GLOBAL
 else
 
    % Compute local augmentation
-   
-   % Compute augmentation
-   if DEBUG
-      AUG_FILE = fopen('AUG_FACT','w');
-   end
-   AA_list = {};
-   BB_list = {};
-   aug = zeros(size(A22_scaled,1),1);
    D_11 = full(diag(A11_scaled));
    mean_diag_A = mean(D_11);
-   D_22 = full(diag(A22_scaled));
-   A21_scaled_T = A21_scaled';
-   for icol = 1:n22
-      v12 = A12_scaled(:,icol);
-      v21 = A21_scaled_T(:,icol);
-      [ii_12,~,bb_12] = find(v12);
-      [ii_21,~,bb_21] = find(v21);
-      if (numel(ii_12)+numel(ii_21) > 0)
-         BB = bb_12*bb_21';
-         if simple_flag 
-            m_a= max(D_11(ii_12));
-            m_b = max(diag(BB));
+
+   % Rank-1 matrix BB = bb_12 * bb_21' has a single nonzero eigenvalue equal to bb_21' * bb_12
+   m_b = full(sum(A12_scaled .* A21_scaled', 1))';
+
+   % Extract union support of (A12_scaled, A21_scaled') in CSC column order
+   [r12, c12] = find(spones(A12_scaled) + spones(A21_scaled'));
+   counts = accumarray(c12, 1, [n22, 1]);
+
+   if simple_flag
+      m_a = accumarray(c12, D_11(r12), [n22, 1], @max, 0);
+   else
+      % Remap coupled DOF indices to compact 1..MR indices in A11_sub
+      [uR, ~, r12_loc] = unique(r12);
+      A11_sub = A11_scaled(uR, uR);
+      MR = size(A11_sub, 1);
+
+      % Group columns by support size p so each group forms a p x p x ncols tensor
+      m_a = zeros(n22, 1);
+      starts = cumsum([1; counts(1:end-1)]);
+      [uSizes, ~, sizeGrp] = unique(counts);
+      for g = 1:numel(uSizes)
+         p = uSizes(g);
+         if p == 0
+            continue;
+         end
+         cols = find(sizeGrp == g);
+         ncols = numel(cols);
+
+         % Build p x ncols local indices in A11_sub using CSC column start offsets
+         idx = reshape(r12_loc(starts(cols)' + (0:p-1)'), p, ncols);
+
+         % Gather all ncols p x p submatrices via column-major linear indexing
+         linIdx = reshape(idx, p, 1, ncols) + (reshape(idx, 1, p, ncols) - 1) * MR;
+         pages = reshape(full(A11_sub(linIdx(:))), p, p, ncols);
+
+         % Batch eigenvalue computation across all pages of size p
+         if p == 1
+            m_a(cols) = pages(:);
          else
-            AA = A11_scaled(ii_12,ii_21);
-            AA_list{icol} = AA;
-            BB_list{icol} = BB;
-            m_a = max(eig(full(AA)));
-            m_b = max(eig(full(BB)));
+            eigs_g = reshape(pageeig(pages), p, ncols);
+            m_a(cols) = max(eigs_g, [], 1)';
          end
-         m_a_sav = m_a;
-         if m_a == 0
-            m_a = mean_diag_A;
-         end
-         alpha = m_a / m_b;
-         if DEBUG
-            fprintf(AUG_FILE,'%15.6e %15.6e %15.6e %15.6e\n',m_a,m_b,alpha,m_a_sav);
-         end
-         aug(icol) = 1 / alpha;
       end
    end
+
    if DEBUG
+      m_a_sav = m_a;
+   end
+   m_a(counts > 0 & m_a == 0) = mean_diag_A;
+
+   aug = zeros(n22, 1);
+   nz = m_a ~= 0;
+   aug(nz) = m_b(nz) ./ m_a(nz);
+
+   if DEBUG
+      AUG_FILE = fopen('AUG_FACT','w');
+      active = find(counts > 0);
+      for idx_dbg = active'
+         fprintf(AUG_FILE,'%15.6e %15.6e %15.6e %15.6e\n', ...
+            m_a(idx_dbg), m_b(idx_dbg), m_a(idx_dbg) / m_b(idx_dbg), m_a_sav(idx_dbg));
+      end
       fclose(AUG_FILE);
    end
-   
-   aug_mat = diag(sparse(aug));
-   A22_aug = A22_scaled - gamma*aug_mat;
 
-   % Compute augmented 11 block
+   % Strip negligible imaginary roundoff from eig; error on genuinely complex augmentation
+   iscomplex = imag(aug) ~= 0;
+   if any(iscomplex)
+      compAug = aug(iscomplex);
+      if norm(imag(compAug) ./ real(compAug), 'inf') > 100 * eps
+         error('Coumplex found in local augmentation')
+      end
+      aug = real(aug);
+   end
+
+   % Invert augmented A22 diagonal directly without forming sparse matrix inverse
    param.symm = sym_flag;
-   inv_D22 = -inv(diag(diag(A22_aug)));
-   ADD = A12_scaled*inv_D22*A21_scaled; 
+   inv_d22 = -1 ./ (full(diag(A22_scaled)) - gamma * aug);
+   inv_D22 = spdiags(inv_d22, 0, n22, n22);
+   ADD = (A12_scaled .* inv_d22') * A21_scaled;
 
    % Symmetrise strongly if the matrix is supposed to be symmetric
    if sym_flag == 1
