@@ -6,6 +6,10 @@ nn   = size(rhs,1);
 d    = zeros(nn,1);
 %%%%%%%%%%%%%%%%%%%%%
 
+if nargin < 6 || isempty(rprec)
+   rprec = @(x) x;
+end
+
 if nargin >= 7 && ~isempty(x0)
    pnew = x0;
 else
