@@ -145,15 +145,16 @@ switch lower(method)
 
    case 'block_arnoldi'
       ProdMat = @(x) smootherOp.right*(smootherOp.left*(A*x));
-      % Apply 1 step of smoother to remove Dirichlet nodes
-      V0 = V0 - ProdMat(V0);
-      % Orthonormalize
-      [V0,~] = qr(V0,0);
-      % Call Arnoldi
-      [~, lambda, V, res_norm_X, res_norm_D, ~] = ...
-         block_arnoldi(A, ntv, {smootherOp.left,smootherOp.right}, V0, false, itmax, tol, verb);
-      res = [res_norm_D,res_norm_X];
-      V = real(V);
+      % Apply 1 damped smoothing step to remove Dirichlet/high-frequency modes
+      V0 = V0 - smootherOp.omega*ProdMat(V0);
+      if isfield(param, 'ritz_freq')
+         ba_ritz_freq = ritz_freq;
+      else
+         ba_ritz_freq = [];
+      end
+      [~, lambda, V, res_vec, ~, ~] = ...
+         block_arnoldi(ProdMat, V0, itmax, tol, false, verb, ba_ritz_freq);
+      res = [nan(numel(lambda),1), res_vec];
    otherwise
       error('Not existing method');
 end
