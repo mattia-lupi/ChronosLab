@@ -54,6 +54,7 @@ Y_flag = ~isempty(blockY);
 
 % Init the best results
 smallest_resnorm = realmax;
+best_obj = inf;
 best_blockX = blockX;
 
 % Init the vectors of residual norms and lambda history
@@ -86,6 +87,11 @@ end
 if isempty(blockX)
    fprintf('Initial approximation is not full-rank\n');
    ierr = 1;
+   niter = 0;
+   lambda = [];
+   resnorm_vec = [];
+   lambda_vec = [];
+   return;
 end
 
 % Compute initial Ritz vectors
@@ -96,8 +102,16 @@ if B_flag
 else
    XBX = blockX'*blockX; XBX = 0.5*(XBX+XBX');
 end
+if largest_flag
+   sort_dir = 'descend';
+else
+   sort_dir = 'ascend';
+end
 [blockEig,lambda] = eig(XAX,XBX);
-lambda_vec(1,:) = diag(lambda);
+[lam_d, perm] = sort(real(diag(lambda)), sort_dir);
+blockEig = blockEig(:, perm);
+lambda = diag(lam_d);
+lambda_vec(1,:) = lam_d;
 
 % Update blockX, blockAX and blockBX
 blockX = blockX*blockEig;
@@ -138,6 +152,9 @@ end
 iter = 0;
 restart = true;
 forcedRestart = false;
+n_active = neig;
+resnorms = inf(neig, 1);
+lambda_relDelta = inf(neig, 1);
 while iter < itmax-1 % MAIN LOOP START
    iter = iter + 1;
 
@@ -149,18 +166,17 @@ while iter < itmax-1 % MAIN LOOP START
    end
    
    % Compute residual norm
-   resnorms = sqrt(diag(blockR'*blockR))./diag(lambda);
+   resnorms = sqrt(diag(blockR'*blockR))./max(abs(diag(lambda)), eps);
    resnorm_vec(iter,:) = resnorms;
    avg_resnorm = mean(resnorms);
 
    % Compute lambda relative delta
-   lambda_relDelta = abs(lambda_old-diag(lambda))./diag(lambda);
+   lambda_relDelta = abs(lambda_old-diag(lambda))./max(abs(diag(lambda)), eps);
    lambda_old = diag(lambda);
 
    if avg_resnorm < smallest_resnorm
       % Update best residual norm
       smallest_resnorm = avg_resnorm;
-      best_blockX = blockX;
    else
       % Check if restart is required
       if avg_resnorm > (2^restartControl)*smallest_resnorm
@@ -170,6 +186,19 @@ while iter < itmax-1 % MAIN LOOP START
             blockBX = prodB(blockX);
          end
       end
+   end
+
+   if reslambda_check
+      obj_val = sum(diag(lambda));
+      if largest_flag
+         obj_val = -obj_val;
+      end
+   else
+      obj_val = mean(sqrt(diag(blockR'*blockR)));
+   end
+   if obj_val < best_obj
+      best_obj = obj_val;
+      best_blockX = blockX;
    end
 
    % Update the active mask
@@ -266,6 +295,7 @@ while iter < itmax-1 % MAIN LOOP START
       else
          ActBlockAP = ActBlockAP/U_PBP;
          restart = forcedRestart;
+         forcedRestart = false;
       end
    end
    %@@@@@@@@@@@@@@@@@@@@@@@@
@@ -335,14 +365,10 @@ while iter < itmax-1 % MAIN LOOP START
    %@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
 
    % Select the neig largest (smallest)
-   lambda = diag(lambda);
-   if largest_flag
-      ind = numel(lambda):-1:numel(lambda)-neig+1;
-   else
-      ind = 1:neig;
-   end
-   lambda = lambda(ind);
-   blockEig = blockEig(:,ind);
+   [lam_d, perm] = sort(real(diag(lambda)), sort_dir);
+   ind = perm(1:neig);
+   lambda = lam_d(1:neig);
+   blockEig = blockEig(:, ind);
    % Store lambda history
    lambda_vec(iter+1,:) = lambda;
    % Make lambda diagonal again
@@ -389,8 +415,22 @@ if n_active > 0
       blockR = blockAX - blockX*lambda;
    end
 
-   % Compute residual norms
-   resnorms = sqrt(diag(blockR'*blockR))./diag(lambda);
+   % Compute residual norms and lambda delta for final iterate
+   resnorms = sqrt(diag(blockR'*blockR))./max(abs(diag(lambda)), eps);
+   lambda_relDelta = abs(lambda_old-diag(lambda))./max(abs(diag(lambda)), eps);
+
+   if reslambda_check
+      obj_val = sum(diag(lambda));
+      if largest_flag
+         obj_val = -obj_val;
+      end
+   else
+      obj_val = mean(sqrt(diag(blockR'*blockR)));
+   end
+   if obj_val < best_obj
+      best_obj = obj_val;
+      best_blockX = blockX;
+   end
 
    % Store lambda history and residuals
    resnorm_vec(iter,:) = resnorms;
@@ -435,6 +475,9 @@ else
 end
 
 [blockEig,lambda] = eig(XAX,XBX);
+[lam_d, perm] = sort(real(diag(lambda)), sort_dir);
+blockEig = blockEig(:, perm);
+lambda = diag(lam_d);
 
 % Update blockX, blockAX and blockBX
 blockX = blockX*blockEig;
@@ -451,7 +494,7 @@ else
 end
 
 % Compute residual norms
-resnorms = sqrt(diag(blockR'*blockR))./diag(lambda);
+resnorms = sqrt(diag(blockR'*blockR))./max(abs(diag(lambda)), eps);
 
 % Store lambda history and residual norms
 resnorm_vec(iter,:) = resnorms;
