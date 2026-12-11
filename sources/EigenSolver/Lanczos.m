@@ -15,7 +15,7 @@ function [niter, lambda, blockX, resnorm_vec, lambda_vec, flag] = Lanczos(...
 %   lambda       - Converged Ritz values (p x 1)
 %   blockX       - Converged orthonormal Ritz vectors (n x p)
 %   resnorm_vec  - Final residual norms for all p eigenvalues (p x 1)
-%   lambda_vec   - History of residual norms per iteration (niter x p)
+%   lambda_vec   - History of Ritz values per iteration (niter x p)
 %   flag         - 0 if all p eigenvalues converged within tolerance, 1 otherwise
 
     % 1. Argument Handling and Operator Setup
@@ -76,41 +76,94 @@ function [niter, lambda, blockX, resnorm_vec, lambda_vec, flag] = Lanczos(...
 
         % Generate next basis block via QR: W = V_{j+1} * B_j
         [V_next, B_j] = qr(W, 0);
-        B_sub{j} = B_j;
-        norm_Bj  = norm(B_j, 2);
+        [U_b, S_b, V_b] = svd(B_j);
+        s_b = diag(S_b);
+        norm_Bj = s_b(1);
+        smin_Bj = s_b(end);
+        defl_tol = sqrt(n) * eps_mach * max([norm_Bj, norm(A_diag{j}, 2), 1]);
+        r_eff = sum(s_b > defl_tol);
 
-        % 4. Partial Reorthogonalization (PRO) Recurrence
-        omega(j, j+1) = eps_mach;
-        omega(j+1, j) = eps_mach;
+        if r_eff == 0
+            B_sub{j} = zeros(p, p);
+            norm_Bj = 0;
+        elseif r_eff < p
+            Q_good = V_next * U_b(:, 1:r_eff);
+            B_top = diag(s_b(1:r_eff)) * V_b(:, 1:r_eff)';
+            V_all = [V_cell{1:j}];
+            for pass = 1:2
+                Q_good = Q_good - V_all * (V_all' * Q_good);
+            end
+            [Q_good, R_g] = qr(Q_good, 0);
+            B_top = R_g * B_top;
 
-        if j > 1 && norm_Bj > eps_mach
-            for i = 1:(j - 1)
-                t_prev = 0;
-                if i > 1
-                    t_prev = norm(B_sub{i-1}, 2) * omega(i-1, j);
+            need = p - r_eff;
+            if j * p + p <= n
+                Q_exist = [V_all, Q_good];
+                Q_rand = zeros(n, need);
+                filled = 0;
+                while filled < need
+                    rem_cols = need - filled;
+                    Z = randn(n, rem_cols);
+                    Q_prev = [Q_exist, Q_rand(:, 1:filled)];
+                    for pass = 1:2
+                        Z = Z - Q_prev * (Q_prev' * Z);
+                    end
+                    [Uz, Sz, ~] = svd(Z, 'econ');
+                    sz = diag(Sz);
+                    keep = find(sz > 1e-12 * max([sz; 1]));
+                    take = min(numel(keep), rem_cols);
+                    Q_rand(:, filled + 1 : filled + take) = Uz(:, keep(1:take));
+                    filled = filled + take;
                 end
+                V_next = [Q_good, Q_rand];
+            else
+                V_next = zeros(n, p);
+                V_next(:, 1:r_eff) = Q_good;
+            end
+            B_sub{j} = [B_top; zeros(need, p)];
+            omega(1:j, j+1) = eps_mach;
+            omega(j+1, 1:j) = eps_mach;
+        else
+            B_sub{j} = B_j;
 
-                if i == j - 1
-                    % Theoretical cancellation: omega(j,j) - omega(j-1,j-1) ~ eps_mach
-                    t_diff = norm(B_sub{j-1}, 2) * eps_mach;
-                    t_next = 0;
-                else
-                    t_diff = norm(B_sub{j-1}, 2) * omega(i, j-1);
-                    t_next = norm(B_sub{i}, 2) * omega(i+1, j);
+            % Partial Reorthogonalization (PRO) Recurrence
+            omega(j, j+1) = eps_mach * norm_Bj / max(smin_Bj, eps_mach);
+            omega(j+1, j) = omega(j, j+1);
+
+            if j > 1
+                denom_pro = max(smin_Bj, eps_mach);
+                for i = 1:(j - 1)
+                    t_prev = 0;
+                    if i > 1
+                        t_prev = norm(B_sub{i-1}, 2) * omega(i-1, j);
+                    end
+
+                    if i == j - 1
+                        % Theoretical cancellation: omega(j,j) - omega(j-1,j-1) ~ eps_mach
+                        t_diff = norm(B_sub{j-1}, 2) * eps_mach;
+                        t_next = 0;
+                    else
+                        t_diff = norm(B_sub{j-1}, 2) * omega(i, j-1);
+                        t_next = norm(B_sub{i}, 2) * omega(i+1, j);
+                    end
+
+                    num = t_diff + norm(A_diag{j} - A_diag{i}, 2) * omega(i, j) + ...
+                          t_prev + t_next + 2 * eps_mach * (norm(A_diag{j}, 2) + norm(A_diag{i}, 2));
+
+                    omega(i, j+1) = num / denom_pro;
+                    omega(j+1, i) = omega(i, j+1);
                 end
-
-                num = t_diff + norm(A_diag{j} - A_diag{i}, 2) * omega(i, j) + ...
-                      t_prev + t_next + 2 * eps_mach * (norm(A_diag{j}, 2) + norm(A_diag{i}, 2));
-
-                omega(i, j+1) = num / norm_Bj;
-                omega(j+1, i) = omega(i, j+1);
             end
 
             % Selective Reorthogonalization (Vectorized DGKS)
-            if max(omega(1:j-1, j+1)) > sqrteps
-                reorth_idx = reshape(find(omega(1:j, j+1) > eta), 1, []);
-                if isempty(reorth_idx)
-                    reorth_idx = 1:j;
+            if (j > 1 && max(omega(1:j-1, j+1)) > sqrteps) || smin_Bj <= sqrteps * norm_Bj
+                if j == 1
+                    reorth_idx = 1;
+                else
+                    reorth_idx = reshape(find(omega(1:j, j+1) > eta), 1, []);
+                    if isempty(reorth_idx)
+                        reorth_idx = 1:j;
+                    end
                 end
 
                 V_sub = [V_cell{reorth_idx}];
@@ -159,7 +212,7 @@ function [niter, lambda, blockX, resnorm_vec, lambda_vec, flag] = Lanczos(...
         for ip = 1:p
             resnorm_vec(ip) = norm(B_sub{j} * S_bottom(:, ip));
         end
-        lambda_vec(j, :) = resnorm_vec';
+        lambda_vec(j, :) = lambda';
 
         % Compute convergence counts
         num_converged = sum(resnorm_vec <= tol);
@@ -183,7 +236,10 @@ function [niter, lambda, blockX, resnorm_vec, lambda_vec, flag] = Lanczos(...
 
     % Normalize eigenvectors
     for ip = 1:p
-        blockX(:, ip) = blockX(:, ip) / norm(blockX(:, ip));
+        nrm_ip = norm(blockX(:, ip));
+        if nrm_ip > 0
+            blockX(:, ip) = blockX(:, ip) / nrm_ip;
+        end
     end
 
     lambda_vec = lambda_vec(1:niter, :);

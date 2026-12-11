@@ -159,19 +159,24 @@ else
    if verb
       fprintf('BEGIN: Computing the test space\n');
    end
-   if ~param.symm && ~strcmpi(param.tspace.method,'none')
-      if verb
-         fprintf('\n\nBlock Arnoldi was made using Gemini and has not been checked by a human,\n');
-         fprintf('results may be incorrect\n\n');
-      end
+   if ~param.symm && ~ismember(lower(param.tspace.method), {'none', 'smoothing', 'arnoldi', 'block_arnoldi'})
       param.tspace.method = 'block_arnoldi';
    end
 
    [TV, lambda, res] = tspace(TV0, A, smootherOp, param.tspace, verb);
    nl = numel(lambda);
    if verb && ~strcmpi(param.tspace.method,'NONE')
-      fprintf('   i          lambda     res_lam     res_vec\n');
-      fprintf('%4d %15.6e %11.2e %11.2e\n',[(1:nl)' lambda(end:-1:1) res(end:-1:1,:)]');
+      if isreal(lambda)
+         fprintf('   i          lambda     res_lam     res_vec\n');
+         fprintf('%4d %15.6e %11.2e %11.2e\n',[(1:nl)' lambda(end:-1:1) res(end:-1:1,:)]');
+      else
+         fprintf('   i                lambda (real + imag)     res_lam     res_vec\n');
+         for il = 1:nl
+            idx_l = nl - il + 1;
+            fprintf('%4d %15.6e%+13.6ei %11.2e %11.2e\n', ...
+               il, real(lambda(idx_l)), imag(lambda(idx_l)), res(idx_l,1), res(idx_l,2));
+         end
+      end
    end
 
    if verb

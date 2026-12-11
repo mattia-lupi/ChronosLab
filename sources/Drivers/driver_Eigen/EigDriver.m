@@ -227,18 +227,16 @@ switch lower(method)
 
    case 'block_arnoldi'
 
-      prodB = [];
       if largest_flag
-         prodM = @(x) x;
+         ProdMat = @(x) A*x;
       else
-         prodM = PREC_apply;
+         ProdMat = @(x) PREC_apply(A*x);
       end
       fprintf('BEGIN: Eigenvalue with Block Arnoldi\n');
       X0 = rand(size(A,1),neig);
 
-      % Define application of the inverse
       [iter, eigS, eigV, resnorm_vec, lambda_vec, ierr] = ...
-               block_arnoldi(A, neig, prodM, X0, largest_flag, itmax, tol);
+               block_arnoldi(ProdMat, X0, itmax, tol, largest_flag, true);
       fprintf('END: Eigenvalue with Block Arnoldi\n\n');
       tot_iter = iter*neig;
 end
@@ -260,8 +258,12 @@ fprintf('Preconditioner time: %10.2f\n',T_prec);
 fprintf('EigenSolver time:    %10.2f\n',T_iter);
 
 fprintf('\n');
-for i = 1:neig
-    fprintf('Eigenvalue (%d): %12.6g\n', i, eigS(i,1));
+for i = 1:numel(eigS)
+    if isreal(eigS(i,1))
+        fprintf('Eigenvalue (%d): %12.6g\n', i, eigS(i,1));
+    else
+        fprintf('Eigenvalue (%d): %12.6g %+12.6gi\n', i, real(eigS(i,1)), imag(eigS(i,1)));
+    end
 end
 
 if(isfile('DEFL_SPACE.mat'))
