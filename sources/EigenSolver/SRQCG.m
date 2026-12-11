@@ -61,7 +61,7 @@ end
 while NRM_res > tol && iter < itmax
 
    iter = iter + 1;
-   if mod(iter,floor(itmax/10)) == 0
+   if mod(iter,max(1,floor(itmax/10))) == 0
       if verb
          fprintf('SRQCG iter %5d out of %5d | NRM_res: %15.6e\n',iter,itmax,NRM_res)
       end
@@ -75,26 +75,50 @@ while NRM_res > tol && iter < itmax
       e(i) = Zk(:,i)'*AZk(:,i);
    end
 
-   Delta = (d.*e-b.*f).^2 - 4*(b.*c-a.*d).*(a.*f-c.*e);
+   lin   = d.*e - b.*f;
+   denom = b.*c - a.*d;
+   const = a.*f - c.*e;
+   Delta = max(lin.^2 - 4*denom.*const, 0);
+   sqrtD = sqrt(Delta);
+   alpha = zeros(mm, 1);
    % Search minimum eigenvalue
-   alpha = 0.5*( (d.*e-b.*f) + sqrt(Delta) ) ./ (b.*c-a.*d);
-
-   % New approximation
    for i = 1:mm
-      Zk(:,i) = Zk(:,i) + alpha(i)*Pk(:,i);
+      if d(i) <= eps^2 || abs(denom(i)) <= eps * max([abs(b(i)*c(i)), abs(a(i)*d(i)), 1])
+         alpha(i) = 0;
+      elseif lin(i) >= 0
+         alpha(i) = 0.5 * (lin(i) + sqrtD(i)) / denom(i);
+      else
+         qden = lin(i) - sqrtD(i);
+         if abs(qden) > eps
+            alpha(i) = 2 * const(i) / qden;
+         end
+      end
+      Zk(:,i)  = Zk(:,i)  + alpha(i)*Pk(:,i);
+      AZk(:,i) = AZk(:,i) + alpha(i)*APk(:,i);
    end
 
    % Normalization step
    if mod(iter,ritz_freq) == 0
       % Search on Ritz space
-      A_ritz = Zk'*ProdMat(Zk);
-      M_ritz = Zk'*Zk;
-      [V_r,~,~] = eigs(A_ritz,M_ritz,mm,'SM');
-      Zk = Zk*V_r;
-      for i = 1:mm
-          Zk(:,i) = Zk(:,i)/norm(Zk(:,i));
+      [Zk, R_z] = qr(Zk, 0);
+      if rcond(R_z) > 1e-12
+         AZk = AZk / R_z;
+      else
+         AZk = ProdMat(Zk);
       end
+      A_ritz = Zk' * AZk;
+      A_ritz = 0.5 * (A_ritz + A_ritz');
+      [V_r, D_r] = eig(A_ritz);
+      [~, perm] = sort(diag(D_r), 'ascend');
+      V_r = V_r(:, perm);
+      Zk  = Zk  * V_r;
+      AZk = AZk * V_r;
       f(:) = 1;
+      Pk  = Pk  * V_r;
+      APk = APk * V_r;
+      for i = 1:mm
+         b(i) = Pk(:,i)' * APk(:,i);
+      end
    else
       % Simply Normalize
       for i = 1:mm
@@ -102,16 +126,19 @@ while NRM_res > tol && iter < itmax
       end
    end
 
-   AZk = ProdMat(Zk);
    qkm1 = qk;
    for i = 1:mm
       qk(i) = Zk(:,i)'*AZk(:,i) / f(i);
       Rk(:,i) = AZk(:,i) - qk(i)*Zk(:,i);
       Wk(:,i) = 2*Rk(:,i) / f(i);
-      beta(i) = -Wk(:,i)'*APk(:,i) / b(i);
+      if abs(b(i)) > eps
+         beta(i) = -Wk(:,i)'*APk(:,i) / b(i);
+      else
+         beta(i) = 0;
+      end
       Pk(:,i) = Wk(:,i) + beta(i)*Pk(:,i);
-      resid_vec(i) = norm(Rk(:,i)) / norm(AZk(:,i));
-      resid_lam(i) = abs(qkm1(i)-qk(i)) / qk(i);
+      resid_vec(i) = norm(Rk(:,i)) / max(norm(AZk(:,i)), eps);
+      resid_lam(i) = abs(qkm1(i)-qk(i)) / max(abs(qk(i)), eps);
    end
    NRM_res = max(resid_lam);
 end
