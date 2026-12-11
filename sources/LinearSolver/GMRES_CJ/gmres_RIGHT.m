@@ -204,7 +204,7 @@ else
     x = zeros(n,1);
 end
 
-if ((nargin > 8) && strcmp(atype,'matrix') && ...
+if ((nargin > 9) && strcmp(atype,'matrix') && ...
         strcmp(m1type,'matrix') && strcmp(m2type,'matrix'))
     error(message('MATLAB:gmres:TooManyInputs'));
 end
@@ -585,7 +585,9 @@ for outiter = 1 : outer
             %@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
             x = x + additive;
         end
-        xmin = x;
+        if minupdated
+            xmin = x;
+        end
         r = b - iterapp('mtimes',afun,atype,x,varargin{:});
         %@@@@@@@@@@@@@@@@@@@@@ TOLTO @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
         %minv_r = r;
@@ -639,7 +641,7 @@ if flag == 0
 else
     x = xmin;
     iter = [imin jmin];
-    relres = normr_act / n2b;
+    relres = normrmin / n2b;
 end
 
 resvec = resvec(1:max(outiter-1,0)*inner+initer+1);
