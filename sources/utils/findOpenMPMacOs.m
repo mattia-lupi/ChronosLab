@@ -5,7 +5,7 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
 %   [omp_inc, omp_lib] = findOpenMPMacOs(silent)
 %
 % Priority:
-%   1. MATLAB internal OpenMP shared library (libomp.dylib) + MATLAB/Homebrew omp.h
+%   1. MATLAB internal OpenMP shared library (libomp.dylib / libiomp5.dylib) + MATLAB/Homebrew omp.h
 %   2. Homebrew OpenMP static library (libomp.a) fallback
 
     if nargin < 1
@@ -17,12 +17,16 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
     used_type = '';
     arch = computer('arch');
 
-    % -----------------------------------------------------------------
-    % 1. Try MATLAB internal OpenMP (Shared Library: libomp.dylib)
-    % -----------------------------------------------------------------
+    if ~ismember(arch, {'maca64', 'maci64'})
+        error('findOpenMPMacOs is intended for macOS architectures (maca64, maci64). Detected: %s', arch);
+    end
+
+    % Try MATLAB internal OpenMP (shared library)
     matlab_lib_candidates = {
         fullfile(matlabroot, 'bin', arch, 'libomp.dylib');
-        fullfile(matlabroot, 'toolbox', 'eml', 'externalDependency', 'omp', arch, 'lib', 'libomp.dylib')
+        fullfile(matlabroot, 'bin', arch, 'libiomp5.dylib');
+        fullfile(matlabroot, 'toolbox', 'eml', 'externalDependency', 'omp', arch, 'lib', 'libomp.dylib');
+        fullfile(matlabroot, 'toolbox', 'eml', 'externalDependency', 'omp', arch, 'lib', 'libiomp5.dylib')
     };
 
     matlab_lib = '';
@@ -35,7 +39,6 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
 
     matlab_hdr_candidates = {
         fullfile(matlabroot, 'toolbox', 'eml', 'externalDependency', 'omp', arch, 'include');
-        fullfile(matlabroot, 'toolbox', 'coder', 'clang_api', 'llvm-include', arch);
         fullfile(matlabroot, 'extern', 'include')
     };
 
@@ -47,30 +50,14 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
         end
     end
 
-    % If header not found in primary candidate locations, do a targeted toolbox search
-    if isempty(matlab_inc) && ~isempty(matlab_lib)
-        hits = dir(fullfile(matlabroot, 'toolbox', '**', 'omp.h'));
-        if ~isempty(hits)
-            matlab_inc = hits(1).folder;
-        end
-    end
-
     if ~isempty(matlab_lib)
         if ~isempty(matlab_inc)
             omp_lib = matlab_lib;
             omp_inc = ['-I' matlab_inc];
             used_type = 'MATLAB internal OpenMP (shared)';
         else
-            % Fallback for omp.h only: check Homebrew
-            brew_prefix = '';
-            if isfolder('/opt/homebrew/opt/libomp')
-                brew_prefix = '/opt/homebrew/opt/libomp';
-            else
-                [status, cmdout] = system('/opt/homebrew/bin/brew --prefix libomp');
-                if status == 0
-                    brew_prefix = strtrim(cmdout);
-                end
-            end
+            % Fallback for omp.h only: check architecture-matched Homebrew
+            brew_prefix = findHomebrewLibompPrefix(arch);
             if ~isempty(brew_prefix) && isfile(fullfile(brew_prefix, 'include', 'omp.h'))
                 omp_lib = matlab_lib;
                 omp_inc = ['-I' fullfile(brew_prefix, 'include')];
@@ -79,24 +66,30 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
         end
     end
 
-    % -----------------------------------------------------------------
-    % 2. Fallback: Homebrew OpenMP (Static Library: libomp.a)
-    % -----------------------------------------------------------------
+    % Fallback: Homebrew OpenMP (static library)
     if isempty(omp_lib) || isempty(omp_inc)
-        brew_prefix = '';
-        if isfolder('/opt/homebrew/opt/libomp')
-            brew_prefix = '/opt/homebrew/opt/libomp';
-        else
-            [status, cmdout] = system('/opt/homebrew/bin/brew --prefix libomp');
-            if status ~= 0
-                error('OpenMP not found in MATLAB and Homebrew libomp is unavailable.');
-            end
-            brew_prefix = strtrim(cmdout);
+        brew_prefix = findHomebrewLibompPrefix(arch);
+        if isempty(brew_prefix)
+            error('OpenMP not found in MATLAB and Homebrew libomp is unavailable for %s.', arch);
         end
 
         brew_static = fullfile(brew_prefix, 'lib', 'libomp.a');
         if ~isfile(brew_static)
             error('Static library libomp.a not found at %s.', brew_static);
+        end
+
+        expected_arch = 'arm64';
+        if strcmp(arch, 'maci64')
+            expected_arch = 'x86_64';
+        end
+        [lipo_status, lipo_out] = system(['lipo -archs "' brew_static '"']);
+        if lipo_status ~= 0
+            error('Failed to verify architecture of static library %s.', brew_static);
+        end
+        archs = strsplit(strtrim(lipo_out));
+        if ~ismember(expected_arch, archs)
+            error('Static library %s has architecture(s) [%s], expected [%s] for %s.', ...
+                brew_static, strtrim(lipo_out), expected_arch, arch);
         end
 
         brew_header = fullfile(brew_prefix, 'include');
@@ -113,5 +106,25 @@ function [omp_inc, omp_lib] = findOpenMPMacOs(silent)
         fprintf('[OpenMP] Using %s\n', used_type);
         fprintf('         Include: %s\n', omp_inc);
         fprintf('         Library: %s\n', omp_lib);
+    end
+end
+
+function brew_prefix = findHomebrewLibompPrefix(arch)
+    brew_prefix = '';
+    if strcmp(arch, 'maci64')
+        opt_dir = '/usr/local/opt/libomp';
+        brew_bin = '/usr/local/bin/brew';
+    else
+        opt_dir = '/opt/homebrew/opt/libomp';
+        brew_bin = '/opt/homebrew/bin/brew';
+    end
+
+    if isfolder(opt_dir)
+        brew_prefix = opt_dir;
+    elseif isfile(brew_bin)
+        [status, cmdout] = system([brew_bin ' --prefix libomp']);
+        if status == 0
+            brew_prefix = strtrim(cmdout);
+        end
     end
 end

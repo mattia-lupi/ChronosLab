@@ -1,6 +1,7 @@
 # Ignore compiled mex files
 *.mexa64
 *.mexmaca64
+*.mexmaci64
 *.mexw64*
 
 # Ignore matlab and apple trash addings on macOS

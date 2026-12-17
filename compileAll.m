@@ -24,7 +24,7 @@ cleanUpObj = onCleanup(@() cd(home_dir));
 
 sys_arch = computer('arch');
 
-if strcmp(sys_arch, 'maca64')
+if ismember(sys_arch, {'maca64', 'maci64'})
     addpath(fullfile(home_dir, 'sources', 'utils'));
     [omp_inc, omp_lib] = findOpenMPMacOs();
 elseif strcmp(sys_arch, 'win64')
@@ -42,12 +42,12 @@ for idx = 1:length(list)
     switch sys_arch
         case 'win64'
             compileWin(win_cfg);
-        case 'maca64'
+        case {'maca64', 'maci64'}
             compileMac(omp_inc, omp_lib);
         case 'glnxa64'
             compile;
         otherwise
-            error('Architecture [%s] is unsupported. Allowed: win64, maca64, glnxa64.', sys_arch);
+            error('Architecture [%s] is unsupported. Allowed: win64, maca64, maci64, glnxa64.', sys_arch);
     end
 end
 
